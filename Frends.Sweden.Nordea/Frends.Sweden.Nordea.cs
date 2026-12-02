@@ -158,15 +158,16 @@ namespace Frends.Sweden.Nordea
             string kvvHmac = GetSealMac(key, StrictAscii.GetBytes("00000000"));
 
             // Decode once, convert once. These bytes are what gets written AND what gets hashed.
-            byte[] content = ConvertToNordeaBytes(
+            byte[] content = ConvertContent(
                 General.SourceFilePath,
                 out int replacedCount,
                 out string detectedEncoding);
 
             cancellationToken.ThrowIfCancellationRequested();
-            byte[] normalizedContent = NormalizeForMac(content);
 
-            string fileContentHmac = GetSealMac(key, normalizedContent);
+            string fileContentHmac = GetSealMac(
+                key,
+                NormalizeForMac(content));
 
             var transmissionHeader = CreateTransmissionHeader(TransmissionHeader);
             var fileHeader = CreateFileHeader(FileHeader);
@@ -238,15 +239,20 @@ namespace Frends.Sweden.Nordea
             }
         }
 
-        private static byte[] ConvertToNordeaBytes(
-            string sourceFilePath,
-            out int replacedCount,
-            out string detectedEncoding)
+        private static byte[] ConvertContent(
+     string sourceFilePath,
+     out int replacedCount,
+     out string detectedEncoding)
         {
-            string text = DecodeSource(sourceFilePath, out detectedEncoding);
+            string decoded = DecodeSource(
+                sourceFilePath,
+                out detectedEncoding);
+
+            string text = decoded.TrimEnd(
+                '\r',
+                '\n');
 
             var bytes = new List<byte>(text.Length);
-
             replacedCount = 0;
 
             foreach (char c in text)
@@ -257,7 +263,13 @@ namespace Frends.Sweden.Nordea
                 }
                 else if (CharMap.TryGetValue(c, out byte mapped))
                 {
+                    // Nordea table: å = 7D, ä = 7B, ö = 7C and so on.
                     bytes.Add(mapped);
+                }
+                else if (c <= 0xFF)
+                {
+                    // Not in the table, but representable in ISO-8859-1: keep it.
+                    bytes.Add((byte)c);
                 }
                 else
                 {
@@ -279,20 +291,24 @@ namespace Frends.Sweden.Nordea
         /// - Bytes 0x20-0x7E are used unchanged.
         /// - Everything else becomes 0xC3.
         /// </summary>
+        // Spec 2.3.2: CR/LF ignored, 0x20-0x7E unchanged, everything else becomes 0xC3.
         private static byte[] NormalizeForMac(byte[] content)
         {
             var normalized = new List<byte>(content.Length);
 
             foreach (byte b in content)
             {
-                // Ignore CR/LF completely
                 if (b == 0x0D || b == 0x0A)
+                {
                     continue;
+                }
 
-                if (b >= 0x20 && b <= 0x7E)
-                    normalized.Add(b);
-                else
-                    normalized.Add(0xC3);
+                bool inRange = b >= 0x20 && b <= 0x7E;
+
+                normalized.Add(
+                    inRange
+                        ? b
+                        : (byte)0xC3);
             }
 
             return normalized.ToArray();
@@ -418,7 +434,7 @@ namespace Frends.Sweden.Nordea
 
             return new OutputDiagnostics
             {
-                OutputEncoding = "7-bit ASCII",
+                OutputEncoding = "ISO-8859-1",
                 ContainsUtf8Bom = hasBom,
                 OutputByteCount = finalBytes.Length
             };
