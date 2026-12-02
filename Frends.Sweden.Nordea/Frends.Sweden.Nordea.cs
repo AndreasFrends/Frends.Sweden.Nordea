@@ -158,15 +158,18 @@ namespace Frends.Sweden.Nordea
             string kvvHmac = GetSealMac(key, StrictAscii.GetBytes("00000000"));
 
             // Decode once, convert once. These bytes are what gets written AND what gets hashed.
-            byte[] content = ConvertToNordeaBytes(
+            ConvertContent(
                 General.SourceFilePath,
+                out byte[] content,
+                out byte[] macInput,
                 out int replacedCount,
                 out string detectedEncoding);
 
             cancellationToken.ThrowIfCancellationRequested();
-            byte[] normalizedContent = NormalizeForMac(content);
 
-            string fileContentHmac = GetSealMac(key, normalizedContent);
+            string fileContentHmac = GetSealMac(
+                key,
+                macInput);
 
             var transmissionHeader = CreateTransmissionHeader(TransmissionHeader);
             var fileHeader = CreateFileHeader(FileHeader);
@@ -238,35 +241,55 @@ namespace Frends.Sweden.Nordea
             }
         }
 
-        private static byte[] ConvertToNordeaBytes(
+        private static void ConvertContent(
             string sourceFilePath,
+            out byte[] content,
+            out byte[] macInput,
             out int replacedCount,
             out string detectedEncoding)
         {
-            string text = DecodeSource(sourceFilePath, out detectedEncoding);
+            string decoded = DecodeSource(
+                sourceFilePath,
+                out detectedEncoding);
 
-            var bytes = new List<byte>(text.Length);
+            string text = decoded.TrimEnd(
+                '\r',
+                '\n');
 
+            var fileBytes = new List<byte>(text.Length);
+            var macBytes = new List<byte>(text.Length);
             replacedCount = 0;
 
             foreach (char c in text)
             {
                 if (c == '\r' || c == '\n')
                 {
-                    bytes.Add((byte)c);
+                    // Kept in the file, ignored by the MAC.
+                    fileBytes.Add((byte)c);
+                    continue;
                 }
-                else if (CharMap.TryGetValue(c, out byte mapped))
+
+                if (c > 0xFF)
                 {
-                    bytes.Add(mapped);
-                }
-                else
-                {
-                    bytes.Add((byte)'?');
+                    // Not representable in ISO-8859-1: '?' is written, so '?' is also what the receiver hashes.
+                    fileBytes.Add((byte)'?');
+                    macBytes.Add((byte)'?');
                     replacedCount++;
+                    continue;
                 }
+
+                fileBytes.Add((byte)c);
+
+                macBytes.Add(
+                    CharMap.TryGetValue(
+                        c,
+                        out byte mapped)
+                        ? mapped
+                        : (byte)0xC3);
             }
 
-            return bytes.ToArray();
+            content = fileBytes.ToArray();
+            macInput = macBytes.ToArray();
         }
 
         /// <summary>
@@ -418,7 +441,7 @@ namespace Frends.Sweden.Nordea
 
             return new OutputDiagnostics
             {
-                OutputEncoding = "7-bit ASCII",
+                OutputEncoding = "ISO-8859-1",
                 ContainsUtf8Bom = hasBom,
                 OutputByteCount = finalBytes.Length
             };
